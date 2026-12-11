@@ -129,6 +129,20 @@
     .text-btn:active { background: #fff; color: #000; border-color: #fff; }
     .text-btn.danger { color: var(--danger); }
 
+    /* ---------- 편집 잠금 ---------- */
+    .lockbtn {
+      flex: none; display: grid; place-items: center;
+      width: 40px; height: 40px;
+      border: 1px solid rgba(255, 255, 255, .28); border-radius: 3px;
+      color: var(--text-2);
+      transition: background .12s, color .12s, border-color .12s;
+    }
+    .lockbtn:active { background: #fff; color: #000; border-color: #fff; }
+    .lockbtn svg { width: 20px; height: 20px; }
+    .lockbtn.open { border-color: var(--accent); color: var(--accent); }
+    /* 잠겨 있는 동안(보기 전용)에는 고치는 버튼을 감춤 */
+    body.ro .foot, body.ro .card-foot, body.ro .ibtn.more, body.ro .chip.add, body.ro .list-head .text-btn { display: none !important; }
+
     /* ---------- error banner ---------- */
     .error {
       display: none;
@@ -413,7 +427,7 @@
     .lyrics.empty-ly { color: var(--text-3); text-align: center; padding: 24px 0; }
   </style>
 </head>
-<body>
+<body class="ro">
   <header>
     <div class="header-inner">
       <div class="brand">
@@ -427,6 +441,7 @@
           <div class="total mono" id="total"></div>
         </div>
         <div class="count mono" id="count"></div>
+        <button type="button" class="lockbtn" id="lock" title="편집 잠금 풀기" aria-label="편집 잠금 풀기"></button>
       </div>
       <div class="search">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
@@ -464,6 +479,8 @@
     const PLUS_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>';
     const TRASH_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>';
     const CHECK_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>';
+    const LOCK_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="9" rx="1.5"/><path d="M8 11V7.5a4 4 0 0 1 8 0V11"/></svg>';
+    const UNLOCK_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="9" rx="1.5"/><path d="M8 11V7.5a4 4 0 0 1 7.6-1.7"/></svg>';
 
     // 체크리스트(불렀음)는 이 폰에만 저장 (localStorage, 곡 id 기준)
     const SUNG_KEY = 'karaoke-sung';
@@ -471,6 +488,31 @@
     function saveSung() { try { localStorage.setItem(SUNG_KEY, JSON.stringify(sung)); } catch (e) {} }
     let sung = loadSung();   // { [song id]: true }
     const isSung = id => !!sung[id];
+
+    // 편집 잠금 : 보기는 누구나, 고치려면 비밀번호 (오사카 여행 페이지와 같은 비밀번호).
+    // 표는 직접 고칠 수 없고 karaoke_write 함수(비밀번호 확인)로만 저장됩니다 — lock.sql
+    const PW_KEY = 'karaoke-pw';
+    const lockBtn = document.getElementById('lock');
+    let PW = '';         // 이 폰에서 푼 비밀번호 (잠겨 있으면 빈 값)
+    try { PW = localStorage.getItem(PW_KEY) || ''; } catch (e) {}
+    function setLock(pw) {
+      PW = pw || '';
+      try { if (PW) localStorage.setItem(PW_KEY, PW); else localStorage.removeItem(PW_KEY); } catch (e) {}
+      document.body.classList.toggle('ro', !PW);
+      lockBtn.classList.toggle('open', !!PW);
+      lockBtn.innerHTML = PW ? UNLOCK_ICON : LOCK_ICON;
+      lockBtn.title = PW ? '편집 잠그기' : '편집 잠금 풀기';
+      lockBtn.setAttribute('aria-label', lockBtn.title);
+    }
+    async function write(op, arg) {
+      const { data, error } = await db.rpc('karaoke_write', { pw: PW, op, arg });
+      if (error) throw error;
+      if (data === null) {   // 비밀번호가 바뀐 경우
+        setLock(''); render();
+        throw new Error('비밀번호가 바뀌었습니다. 잠금을 다시 풀어 주세요.');
+      }
+      return data;
+    }
 
     let songs = [];      // songs 테이블 행 목록
     let playlists = [];  // playlists 테이블 행 목록
@@ -630,8 +672,8 @@
       }
       if (rows.length === 0) {
         html += list
-          ? '<p class="empty">아직 담긴 곡이 없습니다.<br>위의 "곡 담기"로 전체 곡에서 골라 담거나,<br>전체 탭에서 곡 옆 ⋯ → 플레이리스트에 담기</p>'
-          : '<p class="empty">등록된 곡이 없습니다.<br>아래 버튼으로 첫 곡을 추가해 보세요.</p>';
+          ? '<p class="empty">아직 담긴 곡이 없습니다.' + (PW ? '<br>위의 "곡 담기"로 전체 곡에서 골라 담거나,<br>전체 탭에서 곡 옆 ⋯ → 플레이리스트에 담기' : '') + '</p>'
+          : '<p class="empty">등록된 곡이 없습니다.' + (PW ? '<br>아래 버튼으로 첫 곡을 추가해 보세요.' : '') + '</p>';
       } else if (shown.length === 0) {
         html += '<p class="empty">검색 결과가 없습니다.</p>';
       } else {
@@ -663,27 +705,23 @@
     }
 
     async function insertSong(row) {
-      const { data, error } = await db.from(TABLE).insert(row).select().single();
-      if (error) throw error;
+      const data = await write('song_add', row);
       songs.push(data);
     }
     async function updateLyrics(id, lyrics) {
-      const { data, error } = await db.from(TABLE).update({ lyrics }).eq('id', id).select().single();
-      if (error) throw error;
+      const data = await write('song_lyrics', { id, lyrics });
       const i = songs.findIndex(s => s.id === id);
       if (i >= 0) songs[i] = data;
     }
     async function deleteSong(id) {
-      const { error } = await db.from(TABLE).delete().eq('id', id);
-      if (error) throw error;
+      await write('song_del', { id });
       songs = songs.filter(s => s.id !== id);
       plSongs = plSongs.filter(r => r.song_id !== id); // DB 쪽은 on delete cascade
       delete sung[id]; saveSung();
     }
     // 가수 삭제 = 그 가수의 곡 전부 삭제 (가수는 곡의 artist 값으로만 존재)
     async function deleteArtist(artist) {
-      const { error } = await db.from(TABLE).delete().eq('artist', artist);
-      if (error) throw error;
+      await write('artist_del', { artist });
       const ids = new Set(songs.filter(s => s.artist === artist).map(s => s.id));
       songs = songs.filter(s => !ids.has(s.id));
       plSongs = plSongs.filter(r => !ids.has(r.song_id));
@@ -702,50 +740,39 @@
       plReady = true;
     }
     async function createPlaylist(name) {
-      const { data, error } = await db.from(T_LISTS).insert({ name }).select().single();
-      if (error) throw error;
+      const data = await write('list_add', { name });
       playlists.push(data);
       return data;
     }
     async function renamePlaylist(id, name) {
-      const { error } = await db.from(T_LISTS).update({ name }).eq('id', id);
-      if (error) throw error;
+      await write('list_rename', { id, name });
       const p = playlists.find(x => x.id === id);
       if (p) p.name = name;
     }
     async function deletePlaylist(id) {
-      const { error } = await db.from(T_LISTS).delete().eq('id', id);
-      if (error) throw error;
+      await write('list_del', { id });
       playlists = playlists.filter(x => x.id !== id);
       plSongs = plSongs.filter(r => r.playlist_id !== id);
     }
     async function addToPlaylist(pid, sid) {
       if (inList(pid, sid)) return;
-      const { error } = await db.from(T_LIST_SONGS).insert({ playlist_id: pid, song_id: sid });
-      if (error) throw error;
+      await write('list_songs', { id: pid, add: [sid] });
       plSongs.push({ playlist_id: pid, song_id: sid });
     }
     async function removeFromPlaylist(pid, sid) {
-      const { error } = await db.from(T_LIST_SONGS).delete().eq('playlist_id', pid).eq('song_id', sid);
-      if (error) throw error;
+      await write('list_songs', { id: pid, remove: [sid] });
       plSongs = plSongs.filter(r => !(r.playlist_id === pid && r.song_id === sid));
     }
-    // 리스트의 곡을 선택한 집합으로 맞추기 (추가분 insert, 빠진 분 delete)
+    // 리스트의 곡을 선택한 집합으로 맞추기 (추가분·빠진 분을 한 번에 저장)
     async function setPlaylistSongs(pid, ids) {
       const want = new Set(ids);
       const have = new Set(plSongs.filter(r => r.playlist_id === pid).map(r => r.song_id));
       const toAdd = [...want].filter(id => !have.has(id));
       const toRemove = [...have].filter(id => !want.has(id));
-      if (toAdd.length) {
-        const { error } = await db.from(T_LIST_SONGS).insert(toAdd.map(song_id => ({ playlist_id: pid, song_id })));
-        if (error) throw error;
-        for (const song_id of toAdd) plSongs.push({ playlist_id: pid, song_id });
-      }
-      if (toRemove.length) {
-        const { error } = await db.from(T_LIST_SONGS).delete().eq('playlist_id', pid).in('song_id', toRemove);
-        if (error) throw error;
-        plSongs = plSongs.filter(r => !(r.playlist_id === pid && toRemove.includes(r.song_id)));
-      }
+      if (!toAdd.length && !toRemove.length) return;
+      await write('list_songs', { id: pid, add: toAdd, remove: toRemove });
+      for (const song_id of toAdd) plSongs.push({ playlist_id: pid, song_id });
+      plSongs = plSongs.filter(r => !(r.playlist_id === pid && toRemove.includes(r.song_id)));
     }
 
     // ---------- bottom sheet ----------
@@ -805,19 +832,19 @@
     function openLyrics(id) {
       const s = songById(id); if (!s) return;
       ctx = { id: s.id };
-      if (nz(s.lyrics)) showLyricsView(); else showLyricsEdit();
+      if (nz(s.lyrics) || !PW) showLyricsView(); else showLyricsEdit();
     }
     function showLyricsView() {
       const s = songById(ctx.id); if (!s) return;
       openSheet(sheetHead(s.original_title, s.artist, true) +
-        `<div class="lyrics ja">${escapeHtml(s.lyrics)}</div>
+        `${nz(s.lyrics) ? `<div class="lyrics ja">${escapeHtml(s.lyrics)}</div>` : '<div class="lyrics empty-ly">등록된 가사가 없습니다.</div>'}
         <div class="sheet-btns">
           <button type="button" class="btn" data-act="close">닫기</button>
-          <button type="button" class="btn primary" data-act="lyrics-edit">편집</button>
+          ${PW ? '<button type="button" class="btn primary" data-act="lyrics-edit">편집</button>' : ''}
         </div>`);
     }
     function showLyricsEdit() {
-      const s = songById(ctx.id); if (!s) return;
+      const s = songById(ctx.id); if (!s || !PW) return;
       const has = nz(s.lyrics) !== '';
       openSheet(sheetHead(s.original_title, s.artist + ' · 가사 편집', true) + `
         <form data-form="lyrics">
@@ -912,8 +939,38 @@
       sheet.querySelector('input[name=name]').focus();
     }
 
+    // ----- 편집 잠금 풀기 -----
+    function openUnlock() {
+      openSheet(sheetHead('편집 잠금 풀기', '곡과 플레이리스트를 고치려면 비밀번호가 필요합니다') + `
+        <form data-form="unlock">
+          <label class="field"><span>비밀번호</span><input class="txt" type="password" name="pw" required autocomplete="current-password"></label>
+          <div class="sheet-btns">
+            <button type="button" class="btn" data-act="close">취소</button>
+            <button type="submit" class="btn primary">확인</button>
+          </div>
+        </form>`);
+      sheet.querySelector('input[name=pw]').focus();
+    }
+
     // ---------- form handlers ----------
     const forms = {
+      async 'unlock'(fd) {
+        const pw = fd.get('pw') || '';
+        if (!pw) return;
+        setBusy(true);
+        const { data, error } = await db.rpc('trip_check', { pw });
+        if (error || data !== true) {
+          setBusy(false);
+          if (error) sheetError('확인하지 못했습니다. 인터넷 연결을 확인해 주세요.', error);
+          else sheetError('비밀번호가 맞지 않습니다.');
+          const el = sheet.querySelector('input[name=pw]');
+          if (el) { el.focus(); el.select(); }
+          return;
+        }
+        setLock(pw);
+        clearError();
+        closeSheet(); render();
+      },
       async 'add-song'(fd, form) {
         const row = {
           artist: nz(fd.get('artist')),
@@ -1071,6 +1128,7 @@
       const btn = e.target.closest('[data-act]');
       if (!btn) return;
       const li = btn.closest('li.song');
+      if (!PW && btn.dataset.act !== 'sung' && btn.dataset.act !== 'lyrics') return;   // 잠겨 있으면 보기만
       switch (btn.dataset.act) {
         case 'add-song': openAddSong(btn.dataset.artist || ''); break;
         case 'del-artist': {
@@ -1105,13 +1163,13 @@
     });
 
     footEl.addEventListener('click', e => {
-      if (e.target.closest('[data-act="add-artist"]')) openAddSong('');
+      if (PW && e.target.closest('[data-act="add-artist"]')) openAddSong('');
     });
 
     tabsEl.addEventListener('click', e => {
       const btn = e.target.closest('button');
       if (!btn) return;
-      if (btn.dataset.act === 'new-list') { openNewList(); return; }
+      if (btn.dataset.act === 'new-list') { if (PW) openNewList(); return; }
       if (!btn.dataset.view) return;
       const next = btn.dataset.view === 'all' ? 'all' : Number(btn.dataset.view);
       if (next !== view) { view = next; render(); }
@@ -1119,7 +1177,15 @@
 
     searchEl.addEventListener('input', render);
 
+    lockBtn.addEventListener('click', () => {
+      if (PW) { setLock(''); render(); }
+      else openUnlock();
+    });
+    setLock(PW);
+
     (async function init() {
+      // 저장해 둔 비밀번호가 그사이 바뀌었으면 다시 잠금
+      if (PW) db.rpc('trip_check', { pw: PW }).then(({ data, error }) => { if (!error && data === false) { setLock(''); render(); } });
       await loadSongs();
       if (songs.length === 0 && errorEl.classList.contains('show')) return; // 곡 목록 자체를 못 불러온 경우
       try {
